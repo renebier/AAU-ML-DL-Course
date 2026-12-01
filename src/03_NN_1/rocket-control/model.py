@@ -115,7 +115,7 @@ def create_model():
             super().__init__()
             # You can add more layers in the nn.Sequential container below.
             # The first layer should have len(INPUTS) input features and
-            # the last layer should have 3 output features (engine on/off, throttle level, gimbal).
+            # the last layer should have len(TARGETS) output features.
             # The layers between should have input and output features that match
             # For example, the 32 out and 32 in match in this example.
             # Add more layers by just adding more nn.(some function) lines in the nn.Sequential container.
@@ -128,8 +128,7 @@ def create_model():
                 nn.ReLU(),
                 nn.Linear(64, 32),
                 nn.ReLU(),
-                # Three raw outputs: engine on/off score, throttle level, gimbal (see raw_outputs).
-                nn.Linear(32, len(TARGETS) + 1),
+                nn.Linear(32, len(TARGETS)),
             )
 
             # Memory of the last observations seen in flight, used to build the lag inputs.
@@ -197,38 +196,21 @@ def create_model():
             return torch.tanh(x)
 
         def thrust_activation(self, x):
-            # Gives values in the range [0, 1]: the throttle level while the engine is on
+            # Gives values in the range [0, 1] which is the range of thrust values
             return torch.sigmoid(x)
 
-        def raw_outputs(self, observation):
-            """Return the three raw outputs: engine on/off score, throttle level and gimbal.
-
-            Why three outputs and not two: in the simulator a throttle of exactly 0 switches the
-            engine off, but ANY throttle above 0 (even 0.00001) runs it at 482,000 N or more
-            (rocket_physics.py). Sigmoid never reaches exactly 0, so with one thrust output the
-            engine could never be switched off. So the network makes a separate on/off decision:
-            - engine_on_score: above 0 means "engine on" (a raw score, no activation;
-              the training loss turns it into a probability with binary cross-entropy)
-            - throttle_level: how much thrust while the engine is on, in [0, 1]
-            - gimbal: in [-1, 1]
-            The notebook's loss uses these directly; forward() turns them into the final commands.
-            """
+        def forward(self, observation):
             # In flight (local simulator or online sandbox) the model only gets the 12 current
             # measurements, so it adds the lag columns itself from memory.
             # During training the lag columns are already in the data (see add_lags).
             if LAGS and observation.shape[-1] == len(FEATURES):
                 observation = self.lag_inputs_from_history(observation)
             x = self.layers(observation)
-            engine_on_score = x[..., 0]
-            throttle_level = self.thrust_activation(x[..., 1])
-            gimbal = self.gimbal_activation(x[..., 2])
-            return engine_on_score, throttle_level, gimbal
-
-        def forward(self, observation):
-            engine_on_score, throttle_level, gimbal = self.raw_outputs(observation)
-            # Engine on: use the throttle level. Engine off: throttle exactly 0.
-            thrust = torch.where(engine_on_score > 0, throttle_level, torch.zeros_like(throttle_level))
-            # The output has shape (batch_size, 2): the first column is thrust and the second column is gimbal.
-            return torch.stack((thrust, gimbal), dim=-1)
+            # This stacks the outputs of the two activation functions along the last dimension
+            # so that the output has shape (batch_size, 2) where the first column is thrust and the second column is gimbal.
+            return torch.stack(
+                (self.thrust_activation(x[..., 0]), self.gimbal_activation(x[..., 1])),
+                dim=-1,
+            )
 
     return RocketNetwork()
